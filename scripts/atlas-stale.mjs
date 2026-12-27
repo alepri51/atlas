@@ -11,9 +11,15 @@
 //   --card    проверить одну карточку (так агент спрашивает перед чтением карточки)
 //   --all     показать и карточки, с которыми всё в порядке
 //   --json    вывод для программ
-//   --fail    код выхода 1, если есть что проверять
-//   --full    все находки, включая «функция изменилась» и «появилось новое» (шумно: верна примерно одна из трёх) —
-//             для агента, который сам догоняет карту
+//   --fail    код выхода 1, если есть что проверять (2 — ошибка запуска)
+//   --from    сравнивать от этого коммита, а не от synced карточек (atlas-sync: после правки текста, до сдвига
+//             synced — от старой базы; иначе synced = HEAD и проверять нечего)
+//   --full    вдобавок «функция изменилась» и «появилось новое» (шумно: верна примерно треть на «Летописи»,
+//             половина на AI.UI) — черновой список для atlas-sync
+//
+// Неверный запуск (не репозиторий, нет карты, нет такой карточки) — текст ошибки и код 2, а не «0 находок».
+// Новые файлы вне карты — на любом языке; объявления функций распознаются в JS/TS/Vue и SQL, в остальных языках
+// для ссылки «файл:имя» проверяется только, осталось ли имя в файле.
 //
 // По умолчанию — только надёжное: из карточки пропали файл, функция или имя, функция ушла в файл вне карточки.
 // Молчание сторожа не значит, что карточка свежая: устаревшее описание смысла он не видит.
@@ -619,7 +625,8 @@ export function checkReliable(repo, card, from, to) {
 /** Новые файлы кода после отметки synced, которые не входят ни в одну карточку. */
 export function orphans(repo, cards, from, to) {
   const covered = cards.map((c) => (c.paths.length ? matcher(c.paths) : () => false));
-  return repo.diff(from, to).filter((d) => (d.status === 'A' || d.status === 'R') && kind(d.path) !== 'other'
+  // любой язык: отсекаются только документация, карта, картинки, архивы и lock-файлы (NOT_CODE)
+  return repo.diff(from, to).filter((d) => (d.status === 'A' || d.status === 'R')
     && !NOT_CODE(d.path) && !covered.some((m) => m(d.path))).map((d) => d.path);
 }
 
@@ -629,21 +636,35 @@ function main() {
   const { values: o } = parseArgs({ options: {
     repo: { type: 'string', default: '.' }, to: { type: 'string', default: 'HEAD' }, since: { type: 'string' },
     card: { type: 'string' }, all: { type: 'boolean' }, json: { type: 'boolean' }, fail: { type: 'boolean' },
-    full: { type: 'boolean' },
+    full: { type: 'boolean' }, from: { type: 'string' },
   } });
-  const repo = openRepo(o.repo);
+  const fail = (msg) => { console.error(`Сторож atlas: ${msg}`); process.exit(2); };
+  // корень репозитория: из подпапки git ls-tree видит только её, и карта «пропадает»
+  const top = spawnSync('git', ['-C', o.repo, 'rev-parse', '--show-toplevel']);
+  if (top.status !== 0) fail(`${o.repo} — не репозиторий git`);
+  const repo = openRepo(top.stdout.toString().trim());
   const rev = (x) => repo.git('rev-parse', '--short', `${x}^{commit}`).trim();
   const to = rev(o.to);
   const since = o.since ? rev(o.since) : null;
+  const from = o.from ? rev(o.from) : null; // общая база вместо synced: проверка сверки до сдвига отметок
   const every = readCards(repo, to);
+  if (!every.length) fail(`в версии ${to} нет карточек ${CARDS}M-*.md — карты atlas нет или указан не тот репозиторий`);
   // трассы F-*.md и AGENTS.md своей отметки synced не имеют: сверяются вместе с картой — берём самую раннюю отметку карточек
   const oldest = every.map((c) => c.synced).filter((x) => x && repo.ok('cat-file', '-e', `${x}^{commit}`))
     .sort((a, b) => (a === b ? 0 : repo.ok('merge-base', '--is-ancestor', a, b) ? -1 : 1))[0];
   const extra = [...readTraces(repo, to)];
   if (repo.tree(to).has('AGENTS.md')) extra.push(parseCard('AGENTS', 'AGENTS.md', repo.text(to, 'AGENTS.md')));
   for (const x of extra) x.synced ??= oldest;
+  if (from) for (const x of [...every, ...extra]) x.synced = from;
   const cards = [...every, ...extra].filter((c) => !o.card || c.id === o.card);
-  const check = (c, a, b) => (o.full ? checkCard(repo, c, a, b) : checkReliable(repo, c, a, b)).finds;
+  if (o.card && !cards.length) fail(`карточки ${o.card} нет; есть: ${[...every, ...extra].map((c) => c.id).join(', ')}`);
+  // --full: надёжные находки плюс всё задетое (функция изменилась, новое в модуле)
+  const check = (c, a, b) => {
+    const base = checkReliable(repo, c, a, b).finds;
+    if (!o.full) return base;
+    const seen = new Set(base.map((f) => f.what));
+    return [...base, ...checkCard(repo, c, a, b).finds.filter((f) => !seen.has(f.what))];
+  };
   const out = [];
   for (const c of cards) {
     if (!c.synced || !repo.ok('cat-file', '-e', `${c.synced}^{commit}`)) { out.push({ card: c.id, file: c.file, error: `нет отметки synced или коммита ${c.synced}` }); continue; }
@@ -655,7 +676,7 @@ function main() {
     }
     out.push({ card: c.id, file: c.file, synced: c.synced, finds });
   }
-  const base = since ?? (o.card ? cards[0]?.synced : oldest);
+  const base = since ?? from ?? (o.card ? cards[0]?.synced : oldest);
   const loose = base && repo.ok('cat-file', '-e', `${base}^{commit}`) ? orphans(repo, every, base, to) : [];
   // с --card: новые файлы рядом с файлами этой карточки (в тех же папках) — поимённо, остальные — числом
   const own = o.card && cards[0] ? (() => {
