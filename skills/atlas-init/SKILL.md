@@ -68,6 +68,10 @@ disable-model-invocation: true
 - `CLAUDE.md`: строка `@AGENTS.md`; строка «Поиск по коду — субагентом atlas-scout (Sonnet): встроенные Explore/Plan
   не получают CLAUDE.md и карту проекта.»
 - `.claude/agents/atlas-scout.md` — если его нет, скопировать шаблон `../../templates/atlas-scout.md`.
+- `docs/atlas/atlas-stale.mjs` — скопировать `../../scripts/atlas-stale.mjs` (сторож, метод §9a). Сразу после построения
+  `node docs/atlas/atlas-stale.mjs --all` проверяет только, что программа запускается и видит все карточки, трассы и
+  `AGENTS.md` (код 0, без ошибки; карту читает с диска, коммит не нужен): `synced` = HEAD, сравнивать ещё не с чем.
+  Ссылки карты проверяют C3 и C4. Копия должна попасть в git вместе с картой — метод §9a, «Установка».
 
 ### 9. Проверка доставки
 Свежая headless-сессия в каталоге проекта (`claude -p … --agent atlas-scout --output-format stream-json`):
