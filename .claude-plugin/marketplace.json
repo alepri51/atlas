@@ -6,7 +6,7 @@
       "name": "atlas",
       "source": "./",
       "description": "Лёгкий слой понимания проекта для агентов: карта AGENTS.md, карточки модулей, трассы, atlas-scout; atlas-init / atlas-sync.",
-      "version": "1.1.0"
+      "version": "1.2.0"
     }
   ]
 }
