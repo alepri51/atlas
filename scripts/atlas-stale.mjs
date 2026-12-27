@@ -2,22 +2,24 @@
 // Сторож карты atlas: каким строкам карточки больше нельзя верить и каких новых файлов нет на карте.
 // Только читает git: файлы, карту и историю не меняет. Зависимостей нет — нужны Node 20+ и git.
 // Единственное исключение из принципа P7 «ноль тулчейна» (atlas-method.md, §9a; решение владельца 27.12.2026).
-// В проекте лежит копией: .claude/atlas-stale.mjs (кладут atlas-init и atlas-sync).
+// В проекте лежит копией: docs/atlas/atlas-stale.mjs, рядом с трассами — git хранит её вместе с картой (кладут atlas-init и atlas-sync).
 //
-//   node .claude/atlas-stale.mjs [--repo папка] [--to коммит] [--since коммит] [--card M-ID] [--all] [--json] [--fail] [--full]
+//   node docs/atlas/atlas-stale.mjs [--repo папка] [--to коммит] [--before коммит | --from коммит] [--since коммит] [--card M-ID] [--all] [--json] [--fail] [--full]
 //
-//   --to      на каком коммите проверять (по умолчанию HEAD)
+//   --to      на каком коммите проверять; без него код — HEAD, а карта — с диска (правки карты ещё не закоммичены)
 //   --since   показать только то, что устарело после этого коммита (для запуска после слияния)
 //   --card    проверить одну карточку (так агент спрашивает перед чтением карточки)
 //   --all     показать и карточки, с которыми всё в порядке
 //   --json    вывод для программ
 //   --fail    код выхода 1, если есть что проверять (2 — ошибка запуска)
-//   --from    сравнивать от этого коммита, а не от synced карточек (atlas-sync: после правки текста, до сдвига
-//             synced — от старой базы; иначе synced = HEAD и проверять нечего)
+//   --before  отметку synced каждой карточки взять из карты на этом коммите (atlas-sync 8a: проверка сверки, когда
+//             отметки уже сдвинуты на HEAD; иначе сравнивать нечего)
+//   --from    одна база для всех карточек вместо их synced
 //   --full    вдобавок «функция изменилась» и «появилось новое» (шумно: верна примерно треть на «Летописи»,
 //             половина на AI.UI) — черновой список для atlas-sync
 //
-// Неверный запуск (не репозиторий, нет карты, нет такой карточки) — текст ошибки и код 2, а не «0 находок».
+// Неверный запуск (не репозиторий, нет карты, нет такой карточки или коммита, неизвестный ключ, пустое значение,
+// --from на саму проверяемую версию) — текст ошибки и код 2, а не «0 находок».
 // Новые файлы вне карты — на любом языке; объявления функций распознаются в JS/TS/Vue и SQL, в остальных языках
 // для ссылки «файл:имя» проверяется только, осталось ли имя в файле.
 //
@@ -26,7 +28,8 @@
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { realpathSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 const CARDS = '.claude/rules/atlas/';
 const TRACES = 'docs/atlas/';
@@ -232,7 +235,7 @@ export function normal(path, lines) {
 }
 
 /** Тело символа строкой для сравнения; null — символа в файле нет. `Класс.метод` ищется внутри класса. */
-export function symbolText(path, text, symbol, section, loose) {
+export function symbolText(path, text, symbol, section, loose, strict = false) {
   if (text === null || text === undefined) return null;
   let lines = text.split('\n');
   const parts = symbol.split('.');
@@ -240,7 +243,7 @@ export function symbolText(path, text, symbol, section, loose) {
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
     const b = bodies(path, lines.join('\n'), parts[i], loose || i > 0);
-    if (!b.length) { if (last && found) break; return null; } // «a.b»: если «a» не объявлено, это не путь к символу, а текст (настройка letopis.account)
+    if (!b.length) { if (last && found && !strict) break; return null; } // «a.b»: если «a» не объявлено, это не путь к символу, а текст (настройка letopis.account)
     found = b.map((x) => lines.slice(x.from - 1, x.to));
     lines = found.flat();
   }
@@ -467,6 +470,17 @@ export function readCards(repo, rev) {
   return files.map((f) => parseCard(f.slice(CARDS.length, -3), f, repo.text(rev, f)));
 }
 
+/** Карта с диска (рабочая папка): правки atlas-init и atlas-sync ещё не закоммичены — коммит только по команде владельца. */
+export function readMapDisk(root) {
+  const list = (dir, re) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir), { recursive: true }) : [])
+    .map((f) => dir + String(f).split('\\').join('/')).filter((f) => re.test('/' + f)).sort();
+  const read = (f) => readFileSync(join(root, f), 'utf8');
+  const cards = list(CARDS, /\/M-[^/]+\.md$/).map((f) => parseCard(f.slice(CARDS.length, -3), f, read(f)));
+  const traces = list(TRACES, /\/F-[^/]+\.md$/).map((f) => parseCard(f.slice(TRACES.length, -3), f, read(f)));
+  const l0 = existsSync(join(root, 'AGENTS.md')) ? parseCard('AGENTS', 'AGENTS.md', read('AGENTS.md')) : null;
+  return { cards, traces, l0 };
+}
+
 export function readTraces(repo, rev) {
   const files = [...repo.tree(rev).keys()].filter((p) => p.startsWith(TRACES) && /\/F-[^/]+\.md$/.test(p)).sort();
   repo.load(rev, files);
@@ -520,7 +534,7 @@ export function declaredIn(repo, rev, symbol) {
   if (!c.decl.has(symbol)) {
     const last = symbol.split('.').pop();
     c.decl.set(symbol, whereIs(repo, rev, last).filter((p) => (kind(p) === 'js' || kind(p) === 'sql')
-      && symbolText(p, repo.text(rev, p), symbol, null, false) !== null));
+      && symbolText(p, repo.text(rev, p), symbol, null, false, true) !== null)); // «a.b» объявлен, только если найдено и «b»
   }
   return c.decl.get(symbol);
 }
@@ -633,27 +647,51 @@ export function orphans(repo, cards, from, to) {
 // ---------------------------------------------------------------- запуск из командной строки
 
 function main() {
-  const { values: o } = parseArgs({ options: {
-    repo: { type: 'string', default: '.' }, to: { type: 'string', default: 'HEAD' }, since: { type: 'string' },
-    card: { type: 'string' }, all: { type: 'boolean' }, json: { type: 'boolean' }, fail: { type: 'boolean' },
-    full: { type: 'boolean' }, from: { type: 'string' },
-  } });
   const fail = (msg) => { console.error(`Сторож atlas: ${msg}`); process.exit(2); };
+  let o;
+  try {
+    ({ values: o } = parseArgs({ options: {
+      repo: { type: 'string', default: '.' }, to: { type: 'string' }, since: { type: 'string' },
+      card: { type: 'string' }, all: { type: 'boolean' }, json: { type: 'boolean' }, fail: { type: 'boolean' },
+      full: { type: 'boolean' }, from: { type: 'string' }, before: { type: 'string' },
+    } }));
+  } catch (e) { fail(`${e.message}. Ключи: --repo --to --from --before --since --card --all --json --fail --full`); }
+  for (const k of ['repo', 'to', 'from', 'before', 'since', 'card']) if (o[k] === '') fail(`у --${k} пустое значение`);
   // корень репозитория: из подпапки git ls-tree видит только её, и карта «пропадает»
   const top = spawnSync('git', ['-C', o.repo, 'rev-parse', '--show-toplevel']);
   if (top.status !== 0) fail(`${o.repo} — не репозиторий git`);
-  const repo = openRepo(top.stdout.toString().trim());
-  const rev = (x) => repo.git('rev-parse', '--short', `${x}^{commit}`).trim();
-  const to = rev(o.to);
-  const since = o.since ? rev(o.since) : null;
-  const from = o.from ? rev(o.from) : null; // общая база вместо synced: проверка сверки до сдвига отметок
-  const every = readCards(repo, to);
-  if (!every.length) fail(`в версии ${to} нет карточек ${CARDS}M-*.md — карты atlas нет или указан не тот репозиторий`);
+  const root = top.stdout.toString().trim();
+  const repo = openRepo(root);
+  const rev = (x, key) => {
+    const r = spawnSync('git', ['-C', root, 'rev-parse', '--short', '--verify', '--quiet', `${x}^{commit}`]);
+    if (r.status !== 0) fail(`${key ? `--${key} ` : ''}${x} — такого коммита нет`);
+    return r.stdout.toString().trim();
+  };
+  const to = rev(o.to ?? 'HEAD', o.to ? 'to' : '');
+  const since = o.since ? rev(o.since, 'since') : null;
+  const from = o.from ? rev(o.from, 'from') : null; // общая база вместо synced
+  const before = o.before ? rev(o.before, 'before') : null; // версия карты до сверки: отметки synced — из неё
+  if (from && from === to) fail(`--from ${o.from} — это и есть проверяемая версия ${to}: сравнивать не с чем`);
+  if (from && before) fail('--from и --before вместе не задаются');
+  // карта: с --to — из этого коммита (история), без него — с диска (незакоммиченные правки карты), код — из HEAD
+  let every, extra;
+  if (o.to) {
+    every = readCards(repo, to);
+    extra = [...readTraces(repo, to)];
+    if (repo.tree(to).has('AGENTS.md')) extra.push(parseCard('AGENTS', 'AGENTS.md', repo.text(to, 'AGENTS.md')));
+  } else {
+    const d = readMapDisk(root);
+    every = d.cards; extra = [...d.traces, ...(d.l0 ? [d.l0] : [])];
+  }
+  if (!every.length) fail(`${o.to ? `в версии ${to}` : 'в рабочей папке'} нет карточек ${CARDS}M-*.md — карты atlas нет или указан не тот репозиторий`);
+  if (before) {
+    // каждая карточка — от своей прежней отметки (карта до сверки); новые карточки — от своей
+    const was = new Map(readCards(repo, before).map((c) => [c.id, c.synced]));
+    for (const c of every) if (was.get(c.id)) c.synced = was.get(c.id);
+  }
   // трассы F-*.md и AGENTS.md своей отметки synced не имеют: сверяются вместе с картой — берём самую раннюю отметку карточек
   const oldest = every.map((c) => c.synced).filter((x) => x && repo.ok('cat-file', '-e', `${x}^{commit}`))
     .sort((a, b) => (a === b ? 0 : repo.ok('merge-base', '--is-ancestor', a, b) ? -1 : 1))[0];
-  const extra = [...readTraces(repo, to)];
-  if (repo.tree(to).has('AGENTS.md')) extra.push(parseCard('AGENTS', 'AGENTS.md', repo.text(to, 'AGENTS.md')));
   for (const x of extra) x.synced ??= oldest;
   if (from) for (const x of [...every, ...extra]) x.synced = from;
   const cards = [...every, ...extra].filter((c) => !o.card || c.id === o.card);
