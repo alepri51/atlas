@@ -382,21 +382,19 @@ export function checkCard(repo, card, from, to, { rare = 6 } = {}) {
     const r = readQuote(q, prev);
     if (r.type === 'path') {
       for (const p of r.paths) {
-        const bare = p.replace(/\/$/, '');
-        const old = p.includes('*') || after.has(bare) ? null : find(bare); // файл есть ровно по этому адресу — путь верен
-        if (old && !after.has(old) && !moved.get(old)?.endsWith(`/${bare}`)) add('broken', old, moved.has(old) ? `файл переехал: ${moved.get(old)}` : 'файла больше нет', q);
+        const old = p.includes('*') ? null : find(p.replace(/\/$/, ''));
+        if (old && !after.has(old)) add('broken', old, moved.has(old) ? `файл переехал: ${moved.get(old)}` : 'файла больше нет', q);
       }
       continue;
     }
     if (r.type === 'anchor') {
       const ps = r.paths.map(find).filter(Boolean);
-      const exact = r.paths.length === 1 && !before.has(r.paths[0]) && after.has(r.paths[0]) ? r.paths[0] : null;
       if (!ps.length) continue; // не путь этого проекта: метка события, чужой репозиторий
       prev = r.paths;
       for (const p of ps) {
         if (!touched.has(p)) continue;
-        const now = exact ?? (after.has(p) ? p : moved.get(p));
-        const label = `${exact ?? p}:${r.symbol}${r.section ? `#«${r.section}»` : ''}`;
+        const now = after.has(p) ? p : moved.get(p);
+        const label = `${p}:${r.symbol}${r.section ? `#«${r.section}»` : ''}`;
         if (!now) { add('broken', label, 'файла больше нет', q); continue; }
         const a = symbolText(p, repo.text(from, p), r.symbol, r.section, true);
         const b = symbolText(now, repo.text(to, now), r.symbol, r.section, true);
@@ -587,15 +585,13 @@ export function checkReliable(repo, card, from, to) {
           if (candidates(before, bare).length && !candidates(after, bare).length) add('broken', bare, 'файла с таким именем больше нет', q);
           continue;
         }
-        if (exists(bare)) continue; // файл есть ровно по этому адресу: карточка уже поправлена после переезда папки
         const old = find(bare);
-        if (old && !exists(old) && !moved.get(old)?.endsWith(`/${bare}`)) add('broken', old, moved.has(old) ? `файл переехал: ${moved.get(old)}` : 'файла больше нет', q);
+        if (old && !exists(old)) add('broken', old, moved.has(old) ? `файл переехал: ${moved.get(old)}` : 'файла больше нет', q);
       }
       continue;
     }
     if (r.type === 'anchor') {
       const ps = [...new Set(r.paths.flatMap((p) => candidates(before, p)))];
-      const exact = r.paths.length === 1 && !before.has(r.paths[0]) && after.has(r.paths[0]) ? r.paths[0] : null; // новый адрес дословно
       if (ps.length > 1) {
         // короткое имя файла, одноимённых несколько: пропало, только если имени нет ни в одном из них
         prev = r.paths;
@@ -611,8 +607,8 @@ export function checkReliable(repo, card, from, to) {
       if (!ps.length) continue;
       prev = r.paths;
       for (const p of ps) {
-        const label = `${exact ?? p}:${r.symbol}`;
-        const now = exact ?? (after.has(p) ? p : moved.get(p));
+        const label = `${p}:${r.symbol}`;
+        const now = after.has(p) ? p : moved.get(p);
         if (!now) { add('broken', label, 'файла больше нет', q); continue; }
         const was = symbolText(p, repo.text(from, p), r.symbol, null, true) !== null;
         const is = symbolText(now, repo.text(to, now), r.symbol, null, true) !== null;
@@ -624,7 +620,7 @@ export function checkReliable(repo, card, from, to) {
           if (word(last).test(repo.text(from, p) ?? '') && !word(last).test(repo.text(to, now) ?? '')) {
             add('broken', label, whereIs(repo, to, last).length ? 'имени в этом файле больше нет' : 'имени больше нет нигде в коде', q);
           }
-        } else if (now !== p && !r.paths.some((m) => now === m || now.endsWith(`/${m}`))) add('broken', label, `файл переехал: ${now}`, q);
+        } else if (now !== p) add('broken', label, `файл переехал: ${now}`, q);
       }
       continue;
     }
@@ -689,7 +685,7 @@ function main() {
   }
   if (!every.length) fail(`${o.to ? `в версии ${to}` : 'в рабочей папке'} нет карточек ${CARDS}M-*.md — карты atlas нет или указан не тот репозиторий`);
   if (before) {
-    // каждая карточка — от своей прежней отметки (карта до сверки); выделенная при сверке — от самой старой отметки той карты
+    // каждая карточка — от своей прежней отметки (карта до сверки); новые карточки — от своей
     const prev = readCards(repo, before);
     if (!prev.length) fail(`--before ${o.before}: в этом коммите ещё нет карты — сравнивать не с чем`);
     const was = new Map(prev.map((c) => [c.id, c.synced]));
