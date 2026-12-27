@@ -13,7 +13,7 @@
 //   --json    вывод для программ
 //   --fail    код выхода 1, если есть что проверять (2 — ошибка запуска)
 //   --before  отметку synced каждой карточки взять из карты на этом коммите (atlas-sync 8a: проверка сверки, когда
-//             отметки уже сдвинуты на HEAD; иначе сравнивать нечего)
+//             отметки уже сдвинуты на HEAD; иначе сравнивать нечего); новая карточка — от самой старой отметки той карты
 //   --from    одна база для всех карточек вместо их synced
 //   --full    вдобавок «функция изменилась» и «появилось новое» (шумно: верна примерно треть на «Летописи»,
 //             половина на AI.UI) — черновой список для atlas-sync
@@ -686,8 +686,17 @@ function main() {
   if (!every.length) fail(`${o.to ? `в версии ${to}` : 'в рабочей папке'} нет карточек ${CARDS}M-*.md — карты atlas нет или указан не тот репозиторий`);
   if (before) {
     // каждая карточка — от своей прежней отметки (карта до сверки); новые карточки — от своей
-    const was = new Map(readCards(repo, before).map((c) => [c.id, c.synced]));
-    for (const c of every) if (was.get(c.id)) c.synced = was.get(c.id);
+    const prev = readCards(repo, before);
+    if (!prev.length) fail(`--before ${o.before}: в этом коммите ещё нет карты — сравнивать не с чем`);
+    const was = new Map(prev.map((c) => [c.id, c.synced]));
+    const same = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+    if (every.filter((c) => was.has(c.id)).every((c) => same(was.get(c.id), c.synced))) {
+      fail(`--before ${o.before}: отметки synced там те же, что сейчас — сравнивать не с чем (нужен коммит до сверки)`);
+    }
+    // карточка, которой до сверки не было (выделена при сверке), — от самой старой отметки карты до сверки
+    const prevOldest = prev.map((c) => c.synced).filter((x) => x && repo.ok('cat-file', '-e', `${x}^{commit}`))
+      .sort((a, b) => (a === b ? 0 : repo.ok('merge-base', '--is-ancestor', a, b) ? -1 : 1))[0];
+    for (const c of every) c.synced = was.get(c.id) ?? prevOldest ?? c.synced;
   }
   // трассы F-*.md и AGENTS.md своей отметки synced не имеют: сверяются вместе с картой — берём самую раннюю отметку карточек
   const oldest = every.map((c) => c.synced).filter((x) => x && repo.ok('cat-file', '-e', `${x}^{commit}`))
